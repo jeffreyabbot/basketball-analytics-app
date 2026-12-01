@@ -754,6 +754,9 @@ if view == "Anàlisi Partits":
         st.info("No s'han carregat partits. Afegeix els teus fitxers de boxscore/pbp de la setmana.")
         st.stop()
 
+    # 1. Ordenem tots els partits cronològicament per jornada
+    games = sorted(games, key=get_game_chronological_sort_key)
+
     if HAS_AGG:
         offense_df, _, _ = parse_aggregate(AGG_FILE)
         teams_list = sorted(list(offense_df["Team"].unique()))
@@ -767,13 +770,36 @@ if view == "Anàlisi Partits":
         teams_list = sorted(list(all_game_teams))
 
     filter_team_game = st.selectbox("1. Filtra els partits per equip", teams_list)
-    filtered_games = [g for g in games if filter_team_game.lower() in g["name"].lower()]
+    
+    # 2. Filtrem per equip i mantenim l'ordre cronològic per jornada
+    filtered_games = [
+        g for g in games 
+        if filter_team_game.lower() in g["name"].lower() or filter_team_game.lower() in g.get("filename", "").lower()
+    ]
+    filtered_games = sorted(filtered_games, key=get_game_chronological_sort_key)
 
     if not filtered_games:
         st.info(f"No s'han trobat partits per a {filter_team_game}.")
         st.stop()
 
-    selected_game = st.selectbox("2. Selecciona el Partit", filtered_games, format_func=lambda g: g["name"])
+    # 3. Formatador net que posa [J06] al davant i treu paraules sobrants com "Fcbq Pbp" o "Analysis"
+    def format_game_dropdown(g):
+        fname = g.get("filename", "")
+        m = re.search(r"(?:jornada|week|round|j)[\s_]*0*(\d+)", fname, re.IGNORECASE)
+        j_prefix = f"[J{int(m.group(1)):02d}] " if m else ""
+        
+        # Neteja de títol
+        name = g.get("name", "")
+        name = re.sub(r"^\[?j\d+\]?[\s_-]*", "", name, flags=re.IGNORECASE)
+        name = re.sub(r"fcbq[\s_-]*pbp[\s_-]*", "", name, flags=re.IGNORECASE)
+        name = re.sub(r"[\s_-]*analysis$", "", name, flags=re.IGNORECASE)
+        return f"{j_prefix}{name.strip()}"
+
+    selected_game = st.selectbox(
+        "2. Selecciona el Partit", 
+        filtered_games, 
+        format_func=format_game_dropdown
+    )
 
     team_summary, (t1_name, t1_players), (t2_name, t2_players) = parse_boxscore(selected_game["path"])
     
