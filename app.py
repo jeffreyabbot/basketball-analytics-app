@@ -488,9 +488,9 @@ def highlight_offense_outliers(column):
 
 
 def highlight_defense_outliers(column):
-    if not pd.api.types.is_numeric_dtype(column) or column.name in ["Team", "Escut", "Week"]:
-        return [""] * len(column)
-    return _style_outliers(column, column.name in ["OERcal", "eFG%", "ORB%cal", "FTR", "Plays", "Plays/Poss"], 0.8, 1.2)
+	if not pd.api.types.is_numeric_dtype(column) or column.name in ["Team", "Escut", "Week"]:
+		return [""] * len(column)
+	return _style_outliers(column, column.name in ["OERcal", "eFG%", "ORB%cal", "FTR", "Plays", "Plays/Poss"], 0.8, 1.2)
 
 
 def highlight_teammate_outliers(column):
@@ -1163,74 +1163,74 @@ elif view == "Acumulats Lliga":
 
 	# BÉ: Té 4 espais (a la mateixa alçada del for), s'executa només 1 cop
 	offense_df = apply_global_calibration(offense_df)
-    defense_df = apply_global_calibration(defense_df)
+	defense_df = apply_global_calibration(defense_df)
 
-    # =====================================================================
-    # PAS 2: CÀLCUL DE PLAYS I PLAYS/POSS (Atac i Defensa)
-    # =====================================================================
-    df_plays_src = load_all_league_4f_counting_data(BOX_DIR, PBP_DIR, pbp_cache_key)
-    if not df_plays_src.empty:
-        df_p_filt = df_plays_src.copy()
-        df_p_filt["Team"] = df_p_filt["Team"].apply(unify_team_name)
-        df_p_filt["Opponent"] = df_p_filt["Opponent"].apply(unify_team_name)
-        df_p_filt = df_p_filt[df_p_filt["Week"].isin(selected_weeks)].copy()
+	# =====================================================================
+	# PAS 2: CÀLCUL DE PLAYS I PLAYS/POSS (Atac i Defensa)
+	# =====================================================================
+	df_plays_src = load_all_league_4f_counting_data(BOX_DIR, PBP_DIR, pbp_cache_key)
+	if not df_plays_src.empty:
+		df_p_filt = df_plays_src.copy()
+		df_p_filt["Team"] = df_p_filt["Team"].apply(unify_team_name)
+		df_p_filt["Opponent"] = df_p_filt["Opponent"].apply(unify_team_name)
+		df_p_filt = df_p_filt[df_p_filt["Week"].isin(selected_weeks)].copy()
 
-        # Fórmules: Plays = FGA + 0.44*FTA + TO  |  Poss = Plays - ORB
-        df_p_filt["_Plays"] = (df_p_filt["2PA"] + df_p_filt["3PA"]) + (0.44 * df_p_filt["FTA"]) + df_p_filt["TO"]
-        df_p_filt["_Poss"] = df_p_filt["_Plays"] - df_p_filt["ORB"]
+		# Fórmules: Plays = FGA + 0.44*FTA + TO  |  Poss = Plays - ORB
+		df_p_filt["_Plays"] = (df_p_filt["2PA"] + df_p_filt["3PA"]) + (0.44 * df_p_filt["FTA"]) + df_p_filt["TO"]
+		df_p_filt["_Poss"] = df_p_filt["_Plays"] - df_p_filt["ORB"]
 
-        # 2A. Atac -> Dades Equips (mitjana de Plays/partit i ràtio total Plays/Poss)
-        off_plays = df_p_filt.groupby("Team").agg(
-            Plays=("_Plays", "mean"),
-            _tot_plays=("_Plays", "sum"),
-            _tot_poss=("_Poss", "sum"),
-        ).reset_index()
-        off_plays["Plays/Poss"] = safe_div(off_plays["_tot_plays"], off_plays["_tot_poss"])
-        offense_df = offense_df.merge(off_plays[["Team", "Plays", "Plays/Poss"]], on="Team", how="left")
+		# 2A. Atac -> Dades Equips (mitjana de Plays/partit i ràtio total Plays/Poss)
+		off_plays = df_p_filt.groupby("Team").agg(
+			Plays=("_Plays", "mean"),
+			_tot_plays=("_Plays", "sum"),
+			_tot_poss=("_Poss", "sum"),
+		).reset_index()
+		off_plays["Plays/Poss"] = safe_div(off_plays["_tot_plays"], off_plays["_tot_poss"])
+		offense_df = offense_df.merge(off_plays[["Team", "Plays", "Plays/Poss"]], on="Team", how="left")
 
-        # 2B. Defensa -> Dades Rivals (Plays i Poss del rival contra cada equip)
-        def_rows = []
-        for _, grp in df_p_filt.groupby("Game_File"):
-            if len(grp) != 2:
-                continue
-            r0, r1 = grp.iloc[0], grp.iloc[1]
-            def_rows.append({"Team": r0["Team"], "_Plays": r1["_Plays"], "_Poss": r1["_Poss"]})
-            def_rows.append({"Team": r1["Team"], "_Plays": r0["_Plays"], "_Poss": r0["_Poss"]})
+		# 2B. Defensa -> Dades Rivals (Plays i Poss del rival contra cada equip)
+		def_rows = []
+		for _, grp in df_p_filt.groupby("Game_File"):
+			if len(grp) != 2:
+				continue
+			r0, r1 = grp.iloc[0], grp.iloc[1]
+			def_rows.append({"Team": r0["Team"], "_Plays": r1["_Plays"], "_Poss": r1["_Poss"]})
+			def_rows.append({"Team": r1["Team"], "_Plays": r0["_Plays"], "_Poss": r0["_Poss"]})
 
-        if def_rows:
-            df_def_p = pd.DataFrame(def_rows)
-            def_plays = df_def_p.groupby("Team").agg(
-                Plays=("_Plays", "mean"),
-                _tot_plays=("_Plays", "sum"),
-                _tot_poss=("_Poss", "sum"),
-            ).reset_index()
-            def_plays["Plays/Poss"] = safe_div(def_plays["_tot_plays"], def_plays["_tot_poss"])
-            defense_df = defense_df.merge(def_plays[["Team", "Plays", "Plays/Poss"]], on="Team", how="left")
+		if def_rows:
+			df_def_p = pd.DataFrame(def_rows)
+			def_plays = df_def_p.groupby("Team").agg(
+				Plays=("_Plays", "mean"),
+				_tot_plays=("_Plays", "sum"),
+				_tot_poss=("_Poss", "sum"),
+			).reset_index()
+			def_plays["Plays/Poss"] = safe_div(def_plays["_tot_plays"], def_plays["_tot_poss"])
+			defense_df = defense_df.merge(def_plays[["Team", "Plays", "Plays/Poss"]], on="Team", how="left")
 
-    # =====================================================================
-    # PAS 3: ESCUTS, ORDRE DE COLUMNES I AMPLADES
-    # =====================================================================
-    offense_df["Escut"] = offense_df["Team"].apply(lambda t: get_team_logo_base64_url(t, selected_season))
-    defense_df["Escut"] = defense_df["Team"].apply(lambda t: get_team_logo_base64_url(t, selected_season))
+	# =====================================================================
+	# PAS 3: ESCUTS, ORDRE DE COLUMNES I AMPLADES
+	# =====================================================================
+	offense_df["Escut"] = offense_df["Team"].apply(lambda t: get_team_logo_base64_url(t, selected_season))
+	defense_df["Escut"] = defense_df["Team"].apply(lambda t: get_team_logo_base64_url(t, selected_season))
 
-    def _order_league_cols(df):
-        priority = ["Escut", "Team", "POSScal", "Plays", "Plays/Poss"]
-        front = [c for c in priority if c in df.columns]
-        rest = [c for c in df.columns if c not in front]
-        return front + rest
+	def _order_league_cols(df):
+		priority = ["Escut", "Team", "POSScal", "Plays", "Plays/Poss"]
+		front = [c for c in priority if c in df.columns]
+		rest = [c for c in df.columns if c not in front]
+		return front + rest
 
-    view_off_cols = _order_league_cols(offense_df)
-    view_def_cols = _order_league_cols(defense_df)
+	view_off_cols = _order_league_cols(offense_df)
+	view_def_cols = _order_league_cols(defense_df)
 
-    league_col_config = {
-        "Escut": st.column_config.ImageColumn("Escut", width="small"),
-        "Team": st.column_config.TextColumn("Team", width=260),
-        "Plays": st.column_config.NumberColumn("Plays", width=65),
-        "Plays/Poss": st.column_config.NumberColumn("Plays/Poss", width=80),
-    }
-    for col in offense_df.columns:
-        if col not in league_col_config:
-            league_col_config[col] = st.column_config.NumberColumn(col, width=65)
+	league_col_config = {
+		"Escut": st.column_config.ImageColumn("Escut", width="small"),
+		"Team": st.column_config.TextColumn("Team", width=260),
+		"Plays": st.column_config.NumberColumn("Plays", width=65),
+		"Plays/Poss": st.column_config.NumberColumn("Plays/Poss", width=80),
+	}
+	for col in offense_df.columns:
+		if col not in league_col_config:
+			league_col_config[col] = st.column_config.NumberColumn(col, width=65)
 
 
 
