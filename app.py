@@ -3,7 +3,7 @@ import hmac
 import os
 import re
 import unicodedata
-
+from utils.scouting_cards import render_team_scouting_card, render_player_scouting_card
 import numpy as np
 import pandas as pd
 import plotly.express as px
@@ -1181,8 +1181,8 @@ elif view == "Acumulats Lliga":
 
 
 
-	tab_off, tab_def, tab_chart, tab_team_profile, tab_4f_pts = st.tabs(
-		["Dades Equips", "Dades Rivals", "Gràfic de Dispersió", "Perfil de Tir de l'Equip", "4F Punts (Dean Oliver)"]
+	tab_off, tab_def, tab_chart, tab_team_profile, tab_4f_pts, tab_team_card = st.tabs(
+		["Dades Equips", "Dades Rivals", "Gràfic de Dispersió", "Perfil de Tir de l'Equip", "4F Punts (Dean Oliver)", "Fitxa d'Equip"]
 	)
 
 	with tab_off:
@@ -1452,7 +1452,33 @@ elif view == "Acumulats Lliga":
 					use_container_width=True,
 					hide_index=True,
 				)
+	with tab_team_card:
+		teams_card_list = sorted(list(offense_df["Team"].unique()))
+		default_tc_idx = next((i for i, t in enumerate(teams_card_list) if "ARGENTONA" in t.upper()), 0)
+		sel_card_team = st.selectbox("Selecciona l'Equip per generar la Fitxa:", teams_card_list, index=default_tc_idx, key="sel_team_visual_card")
 
+		df_4f_all_tc = load_all_league_4f_counting_data(BOX_DIR, PBP_DIR, pbp_cache_key)
+		if not df_4f_all_tc.empty:
+			df_4f_all_tc = df_4f_all_tc.copy()
+			df_4f_all_tc["Team"] = df_4f_all_tc["Team"].apply(unify_team_name)
+			df_4f_all_tc["Opponent"] = df_4f_all_tc["Opponent"].apply(unify_team_name)
+			df_4f_filt_tc = df_4f_all_tc[df_4f_all_tc["Week"].isin(selected_weeks)].copy()
+			calc_eff_tc, calc_or_tc, _ = compute_league_4f_reference(df_4f_all_tc)
+			lg_eff_tc = st.session_state.get("lliga_4f_lg_effic", calc_eff_tc)
+			lg_or_tc = st.session_state.get("lliga_4f_lg_or", calc_or_tc)
+		else:
+			df_4f_filt_tc = pd.DataFrame()
+			lg_eff_tc, lg_or_tc = 0.884, 35.3
+
+		mp_card = parse_aggregate(AGG_FILE)[2] if HAS_AGG else pd.DataFrame()
+		if not mp_card.empty and "Team" in mp_card.columns:
+			mp_card = mp_card.copy()
+			mp_card["Team"] = mp_card["Team"].apply(unify_team_name)
+
+		render_team_scouting_card(
+			sel_card_team, offense_df, defense_df, df_4f_filt_tc, mp_card,
+			selected_season, get_team_logo_base64_url, teams_match, compute_4f_points_dict, lg_eff_tc, lg_or_tc
+		)
 
 # =====================================================================
 # VISTA 3: SCOUTING JUGADORS
@@ -1513,8 +1539,8 @@ elif view == "Scouting Jugadors":
 	else:
 		player_logs = pd.DataFrame()
 
-	tab_eybl, tab_global_table = st.tabs(
-		["👤 Fitxa d'Scouting Individual (Perfil EYBL)", "📋 Rànquings & Taula de Lliga"]
+	tab_eybl, tab_bask_player, tab_global_table = st.tabs(
+		["👤 Fitxa d'Scouting Individual (Perfil EYBL)", "🪪 Fitxa Visual (Estil PDF)", "📋 Rànquings & Taula de Lliga"]
 	)
 
 	with tab_eybl:
@@ -1818,7 +1844,14 @@ elif view == "Scouting Jugadors":
 				{recent_rows_html}
 			</div>
 			""")
-
+	with tab_bask_player:
+		df_4f_pl = load_all_league_4f_counting_data(BOX_DIR, PBP_DIR, pbp_cache_key) if HAS_BOX else pd.DataFrame()
+		lg_eff_pl, lg_or_pl, _ = compute_league_4f_reference(df_4f_pl)
+		render_player_scouting_card(
+			selected_player_card, master_players, player_logs,
+			selected_season, get_team_logo_base64_url, lg_eff_pl, lg_or_pl
+		)
+  
 	# --- Pestanya 2: rànquings i taula global ---
 	with tab_global_table:
 		st.write("Motor de cerca i rànquings oficials de jugadors de la lliga:")
