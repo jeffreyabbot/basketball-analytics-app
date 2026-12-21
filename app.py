@@ -29,6 +29,7 @@ from utils.data_loader import (
 	get_team_logo_base64_url,
 	load_all_league_4f_counting_data,
 	_extract_team_counting_stats,
+	load_all_players_on_court_4f_shares,
 )
 from utils.court_visualizer import (
 	draw_boxscore_zone_charts,
@@ -149,16 +150,33 @@ def get_logo_html_centered(logo_path, max_height=80, max_width=120):
 		return ""
 
 # ---------------------- Helpers 4 Factors Points (Dean Oliver) ----------------------
-def compute_league_4f_reference(df_4f_all):
-	"""Calcula LgEffic (pts/poss) i LgOR% (%) reals des de tots els boxscores de la lliga."""
+
+def get_4f_col_names(use_cal=False):
+	"""Retorna els noms de columna segons si el toggle de calibració està actiu."""
+	if use_cal:
+		return "ORBcal", "DRBcal", "Opp_DRBcal", "TOcal"
+	return "ORB", "DRB", "Opp_DRB", "TO"
+
+
+def compute_league_4f_reference(df_4f_all, use_cal=False):
+	"""Calcula LgEffic (pts/poss) i LgOR% (%) segons dades crues o calibrades."""
 	if df_4f_all is None or df_4f_all.empty:
 		return 0.850, 30.0, 0
+
+	c_orb, _, c_opp_drb, c_to = get_4f_col_names(use_cal)
+	if c_orb not in df_4f_all.columns:
+		c_orb = "ORB"
+	if c_opp_drb not in df_4f_all.columns:
+		c_opp_drb = "Opp_DRB"
+	if c_to not in df_4f_all.columns:
+		c_to = "TO"
+
 	tot_pts = float(df_4f_all["PTS"].sum())
 	fga = float(df_4f_all["2PA"].sum() + df_4f_all["3PA"].sum())
 	fta = float(df_4f_all["FTA"].sum())
-	orb = float(df_4f_all["ORB"].sum())
-	tov = float(df_4f_all["TO"].sum())
-	opp_drb = float(df_4f_all["Opp_DRB"].sum())
+	orb = float(df_4f_all[c_orb].sum())
+	tov = float(df_4f_all[c_to].sum())
+	opp_drb = float(df_4f_all[c_opp_drb].sum())
 
 	tot_poss = fga + (0.44 * fta) - orb + tov
 	lg_effic = (tot_pts / tot_poss) if tot_poss > 0 else 0.850
@@ -167,15 +185,21 @@ def compute_league_4f_reference(df_4f_all):
 	return round(lg_effic, 3), round(lg_or_pct, 1), n_games
 
 
-def compute_4f_points_dict(stats, opp_drb, lg_effic, lg_or_pct):
-	"""Aplica les fórmules exactes dels 4 Factors Points de Dean Oliver."""
+def compute_4f_points_dict(stats, opp_drb, lg_effic, lg_or_pct, use_cal=False):
+	"""Aplica les fórmules de Dean Oliver amb ORB/TO crus (False) o calibrats (True)."""
 	lg_or = (lg_or_pct / 100.0) if lg_or_pct > 1.0 else lg_or_pct
 
 	pts = to_float(stats.get("PTS", 0.0))
 	_2pm, _2pa = to_float(stats.get("2PM", 0.0)), to_float(stats.get("2PA", 0.0))
 	_3pm, _3pa = to_float(stats.get("3PM", 0.0)), to_float(stats.get("3PA", 0.0))
 	ftm, fta = to_float(stats.get("FTM", 0.0)), to_float(stats.get("FTA", 0.0))
-	orb, tov = to_float(stats.get("ORB", 0.0)), to_float(stats.get("TO", 0.0))
+
+	if use_cal:
+		orb = to_float(stats.get("ORBcal", stats.get("ORB", 0.0)))
+		tov = to_float(stats.get("TOcal", stats.get("TO", 0.0)))
+	else:
+		orb = to_float(stats.get("ORB", 0.0))
+		tov = to_float(stats.get("TO", 0.0))
 	opp_dr = to_float(opp_drb)
 
 	fgx_2p = max(0.0, _2pa - _2pm)
@@ -199,12 +223,14 @@ def compute_4f_points_dict(stats, opp_drb, lg_effic, lg_or_pct):
 	}
 
 
-def render_4f_reference_controls(df_4f_all, key_prefix="partit"):
-	"""Mostra el desplegable de referència de lliga (LgEffic i LgOR%) igual que a la captura."""
-	calc_eff, calc_or, n_games = compute_league_4f_reference(df_4f_all)
+def render_4f_reference_controls(df_4f_all, key_prefix="partit", use_cal=False):
+	"""Separa la memòria de LgEffic/LgOR% entre mode CRU i mode CALIBRAT."""
+	mode = "cal" if use_cal else "raw"
+	mode_lbl = "Calibrat (*cal)" if use_cal else "Cru (raw)"
+	calc_eff, calc_or, n_games = compute_league_4f_reference(df_4f_all, use_cal=use_cal)
 
-	k_eff = f"{key_prefix}_lg_effic"
-	k_or = f"{key_prefix}_lg_or"
+	k_eff = f"{key_prefix}_{mode}_lg_effic"
+	k_or = f"{key_prefix}_{mode}_lg_or"
 	if k_eff not in st.session_state:
 		st.session_state[k_eff] = calc_eff
 	if k_or not in st.session_state:
@@ -213,26 +239,25 @@ def render_4f_reference_controls(df_4f_all, key_prefix="partit"):
 	cur_eff = st.session_state[k_eff]
 	cur_or = st.session_state[k_or]
 
-	with st.expander(f"Referència de Lliga aplicada: LgEffic = {cur_eff:.3f} pts/poss · LgOR% = {cur_or:.1f}% ({n_games} partits CopaCat)"):
+	with st.expander(f"Referència de Lliga [{mode_lbl}]: LgEffic = {cur_eff:.3f} pts/poss · LgOR% = {cur_or:.1f}% ({n_games} partits CopaCat)"):
 		c1, c2, c3 = st.columns([1.2, 1.2, 1.4])
 		with c1:
 			new_eff = st.number_input("Eficiència Lliga (LgEffic)", min_value=0.400, max_value=1.500,
-									  value=float(cur_eff), step=0.005, format="%.3f", key=f"{key_prefix}_inp_eff")
+									  value=float(cur_eff), step=0.005, format="%.3f", key=f"{key_prefix}_{mode}_inp_eff")
 			st.session_state[k_eff] = new_eff
 		with c2:
 			new_or = st.number_input("% Rebot Ofensiu Lliga (LgOR%)", min_value=5.0, max_value=60.0,
-									 value=float(cur_or), step=0.1, format="%.1f", key=f"{key_prefix}_inp_or")
+									 value=float(cur_or), step=0.1, format="%.1f", key=f"{key_prefix}_{mode}_inp_or")
 			st.session_state[k_or] = new_or
 		with c3:
 			st.write("")
 			st.write("")
-			if st.button("Actualitzar des de CopaCat", use_container_width=True, key=f"{key_prefix}_btn_upd"):
+			if st.button("Actualitzar des de CopaCat", use_container_width=True, key=f"{key_prefix}_{mode}_btn_upd"):
 				st.session_state[k_eff] = calc_eff
 				st.session_state[k_or] = calc_or
 				st.rerun()
 
 	return st.session_state[k_eff], st.session_state[k_or]
-
 
 def style_4f_points_table(df, is_single_game=False):
 	"""Pinta les cel·les en degradat vermell (positiu) / blau (negatiu) estil Dean Oliver."""
@@ -880,13 +905,15 @@ if view == "Anàlisi Partits":
 
 	pbp_cache_key_4f = get_dir_cache_key(BOX_DIR)
 	df_4f_league = load_all_league_4f_counting_data(BOX_DIR, PBP_DIR, pbp_cache_key_4f)
-	lg_eff, lg_or = render_4f_reference_controls(df_4f_league, key_prefix="partit_4f")
+	use_cal_4f = st.session_state.get("global_calibration", False)
+	lg_eff, lg_or = render_4f_reference_controls(df_4f_league, key_prefix="partit_4f", use_cal=use_cal_4f)
 
 	s_t1 = _extract_team_counting_stats(t1_players)
 	s_t2 = _extract_team_counting_stats(t2_players)
+	drb_key = "DRBcal" if use_cal_4f else "DRB"
 
-	res_t1 = compute_4f_points_dict(s_t1, s_t2["DRB"], lg_eff, lg_or)
-	res_t2 = compute_4f_points_dict(s_t2, s_t1["DRB"], lg_eff, lg_or)
+	res_t1 = compute_4f_points_dict(s_t1, s_t2.get(drb_key, s_t2["DRB"]), lg_eff, lg_or, use_cal=use_cal_4f)
+	res_t2 = compute_4f_points_dict(s_t2, s_t1.get(drb_key, s_t1["DRB"]), lg_eff, lg_or, use_cal=use_cal_4f)
 
 	diff_score = int(round(res_t1["Resultat"] - res_t2["Resultat"]))
 	# Extreure etiqueta de jornada si existeix al DataFrame de lliga
@@ -1427,7 +1454,9 @@ elif view == "Acumulats Lliga":
 			df_4f_all["Team"] = df_4f_all["Team"].apply(unify_team_name)
 			df_4f_all["Opponent"] = df_4f_all["Opponent"].apply(unify_team_name)
 
-			lg_eff_acc, lg_or_acc = render_4f_reference_controls(df_4f_all, key_prefix="lliga_4f")
+			use_cal_4f = st.session_state.get("global_calibration", False)
+			lg_eff_acc, lg_or_acc = render_4f_reference_controls(df_4f_all, key_prefix="lliga_4f", use_cal=use_cal_4f)
+			drb_key = "DRBcal" if use_cal_4f else "DRB"
 
 			df_4f_filt = df_4f_all[df_4f_all["Week"].isin(selected_weeks)].copy()
 
@@ -1437,8 +1466,8 @@ elif view == "Acumulats Lliga":
 				if len(grp) != 2:
 					continue
 				rA, rB = grp.iloc[0], grp.iloc[1]
-				ptsA = compute_4f_points_dict(rA, rB["DRB"], lg_eff_acc, lg_or_acc)
-				ptsB = compute_4f_points_dict(rB, rA["DRB"], lg_eff_acc, lg_or_acc)
+				ptsA = compute_4f_points_dict(rA, rB.get(drb_key, rB["DRB"]), lg_eff_acc, lg_or_acc, use_cal=use_cal_4f)
+				ptsB = compute_4f_points_dict(rB, rA.get(drb_key, rA["DRB"]), lg_eff_acc, lg_or_acc, use_cal=use_cal_4f)
 
 				for me_r, my_pts, opp_pts in [(rA, ptsA, ptsB), (rB, ptsB, ptsA)]:
 					diff_r = int(round(my_pts["Resultat"] - opp_pts["Resultat"]))
@@ -1516,10 +1545,13 @@ elif view == "Acumulats Lliga":
 			df_4f_all_tc["Team"] = df_4f_all_tc["Team"].apply(unify_team_name)
 			df_4f_all_tc["Opponent"] = df_4f_all_tc["Opponent"].apply(unify_team_name)
 			df_4f_filt_tc = df_4f_all_tc[df_4f_all_tc["Week"].isin(selected_weeks)].copy()
-			calc_eff_tc, calc_or_tc, _ = compute_league_4f_reference(df_4f_all_tc)
-			lg_eff_tc = st.session_state.get("lliga_4f_lg_effic", calc_eff_tc)
-			lg_or_tc = st.session_state.get("lliga_4f_lg_or", calc_or_tc)
+			use_cal_tc = st.session_state.get("global_calibration", False)
+			mode_tc = "cal" if use_cal_tc else "raw"
+			calc_eff_tc, calc_or_tc, _ = compute_league_4f_reference(df_4f_all_tc, use_cal=use_cal_tc)
+			lg_eff_tc = st.session_state.get(f"lliga_4f_{mode_tc}_lg_effic", calc_eff_tc)
+			lg_or_tc = st.session_state.get(f"lliga_4f_{mode_tc}_lg_or", calc_or_tc)
 		else:
+			use_cal_tc = st.session_state.get("global_calibration", False)
 			df_4f_filt_tc = pd.DataFrame()
 			lg_eff_tc, lg_or_tc = 0.884, 35.3
 
@@ -1530,7 +1562,9 @@ elif view == "Acumulats Lliga":
 
 		render_team_scouting_card(
 			sel_card_team, offense_df, defense_df, df_4f_filt_tc, mp_card,
-			selected_season, get_team_logo_base64_url, teams_match, compute_4f_points_dict, lg_eff_tc, lg_or_tc
+			selected_season, get_team_logo_base64_url, teams_match,
+			compute_4f_points_dict, lg_eff_tc, lg_or_tc,
+			use_cal=use_cal_tc,
 		)
 
 # =====================================================================
@@ -1592,317 +1626,28 @@ elif view == "Scouting Jugadors":
 	else:
 		player_logs = pd.DataFrame()
 
-	tab_eybl, tab_bask_player, tab_global_table = st.tabs(
-		["👤 Fitxa d'Scouting Individual (Perfil EYBL)", "🪪 Fitxa Visual (Estil PDF)", "📋 Rànquings & Taula de Lliga"]
+	tab_player_card, tab_global_table = st.tabs(
+		["🪪 Fitxa d'Scouting", "📋 Rànquings & Taula de Lliga"]
 	)
 
-	with tab_eybl:
-		# --- Capçalera d'identitat ---
-		team_logo_url = get_team_logo_base64_url(p_team, selected_season)
-		logo_card = ""
-		if team_logo_url:
-			logo_card = f"""
-			<div style="background-color: #ffffff; border-radius: 8px; padding: 4px 10px; display: flex; align-items: center; justify-content: center; box-shadow: 0 4px 12px rgba(0,0,0,0.3); height: 56px; min-width: 65px;">
-				<img src="{team_logo_url}" style="max-height: 46px; max-width: 70px; object-fit: contain;">
-			</div>
-			"""
-
-		header_html = f"""
-		<div style="background-color: #111827; border: 1px solid #1f2937; border-radius: 12px; padding: 18px 24px; margin-bottom: 20px; display: flex; justify-content: space-between; align-items: center;">
-			<div style="display: flex; align-items: center; gap: 16px;">
-				<div style="background: linear-gradient(135deg, #1f77b4 0%, #0d3b66 100%); color: white; width: 56px; height: 56px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 1.35rem; font-weight: 800; border: 2px solid rgba(255,255,255,0.2);">
-					{p_num if p_num else "🏀"}
-				</div>
-				<div>
-					<h1 style="margin: 0; color: #f9fafb; font-size: 2.1rem; font-weight: 800; line-height: 1.1;">{p_clean_display}</h1>
-					<div style="color: #9ca3af; font-size: 1.05rem; font-weight: 500; margin-top: 4px;">{p_team} &nbsp;•&nbsp; Copa Catalunya</div>
-				</div>
-			</div>
-			<div style="display: flex; align-items: center; gap: 18px;">
-				<div style="text-align: right;">
-					<div style="color: #f9fafb; font-size: 1.8rem; font-weight: 800; line-height: 1.1;">{p_gp} <span style="font-size: 1.1rem; color: #9ca3af;">GP</span></div>
-					<div style="color: #9ca3af; font-size: 0.95rem; font-weight: 500; margin-top: 4px;">{p_min} <span style="font-size: 0.8rem;">MIN/G</span></div>
-				</div>
-				{logo_card}
-			</div>
-		</div>
-		"""
-		render_html(header_html)
-
-		# Mitjanes i màxims de lliga (una sola vegada)
-		league_avg_dict = {
-			"Rim_FGA": master_players["Rim FGA"].mean() or 0.0,
-			"Paint_FGA": master_players["Paint FGA"].mean() or 0.0,
-			"MR_FGA": master_players["MR FGA"].mean() or 0.0,
-			"Cor3_FGA": master_players["Cor3 FGA"].mean() or 0.0,
-			"ATB3_FGA": master_players["ATB3 FGA"].mean() or 0.0,
-			"Rim_Pct": get_weighted_league_pct(master_players, "Rim"),
-			"Paint_Pct": get_weighted_league_pct(master_players, "Paint"),
-			"MR_Pct": get_weighted_league_pct(master_players, "MR"),
-			"Cor3_Pct": get_weighted_league_pct(master_players, "Cor3"),
-			"ATB3_Pct": get_weighted_league_pct(master_players, "ATB3"),
-		}
-		league_max_dict = {z: master_players[f"{z} FGA"].max() or 1.0 for z in ZONES}
-
-		# PPS del jugador (ja calculats a master_players)
-		pps_global_val = float(p_row["PPS_Global"])
-		pps_2p_val = float(p_row["PPS_2P"])
-		pps_3p_val = float(p_row["PPS_3P"])
-
-		# Tirs i taxes: logs reals si n'hi ha, sinó reconstrucció per zones
-		if not player_logs.empty and player_logs["3PA"].sum() > 0:
-			tot_2pm = int(player_logs["2PM"].sum())
-			tot_2pa = int(player_logs["2PA"].sum())
-			tot_3pm = int(player_logs["3PM"].sum())
-			tot_3pa = int(player_logs["3PA"].sum())
-			tot_ftm = int(player_logs["FTM"].sum())
-			tot_fta = int(player_logs["FTA"].sum())
-			pct_ft = (tot_ftm / tot_fta * 100.0) if tot_fta > 0 else np.nan
-		else:
-			fga_2p_pg = float(p_row["FGA_2P"])
-			fga_3p_pg = float(p_row["FGA_3P"])
-			tot_2pa = int(round(fga_2p_pg * p_gp))
-			tot_2pm = int(round(fga_2p_pg * p_row["2P%"] / 100.0 * p_gp))
-			tot_3pa = int(round(fga_3p_pg * p_gp))
-			tot_3pm = int(round(fga_3p_pg * p_row["3P%"] / 100.0 * p_gp))
-			pct_ft = to_float(p_row.get("FT%", np.nan), np.nan)
-			tot_ftm = int(round(to_float(p_row.get("FTM", 0)) * p_gp))
-			tot_fta = int(round(to_float(p_row.get("FTA", 0)) * p_gp))
-
-		pct_2p = (tot_2pm / tot_2pa * 100.0) if tot_2pa > 0 else 0.0
-		pct_3p = (tot_3pm / tot_3pa * 100.0) if tot_3pa > 0 else 0.0
-		tot_fga_cnt = tot_2pa + tot_3pa
-		p_3par = (tot_3pa / tot_fga_cnt * 100.0) if tot_fga_cnt > 0 else 0.0
-		ft_count_str = f"{tot_ftm}/{tot_fta}" if tot_fta > 0 else ""
-		ft_pct_str = safe_fmt("{:.1f}%", pct_ft)
-
-		col_left, col_right = st.columns([1.05, 1.15])
-
-		# ========== COLUMNA ESQUERRA ==========
-		with col_left:
-			render_html(f"""
-			<div style="background-color: #111827; border: 1px solid #1f2937; border-radius: 10px; padding: 14px; margin-bottom: 14px;">
-				<div style="color: #9ca3af; font-size: 0.82rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px;">Season production</div>
-				<div style="color: #6b7280; font-size: 0.75rem; margin-bottom: 8px;">Per game</div>
-				<div style="display: flex; justify-content: space-between; align-items: center; text-align: center;">
-					<div>
-						<div style="color: #f9fafb; font-size: 1.8rem; font-weight: 800;">{p_row['PTS']:.1f}</div>
-						<div style="color: #9ca3af; font-size: 0.72rem; font-weight: 600;">PTS/G</div>
-					</div>
-					<div>
-						<div style="color: #2dd4bf; font-size: 1.8rem; font-weight: 800;">{pps_global_val:.2f}</div>
-						<div style="color: #9ca3af; font-size: 0.72rem; font-weight: 600;">PPS (Pts/Tir)</div>
-					</div>
-					<div>
-						<div style="color: #f9fafb; font-size: 1.8rem; font-weight: 800;">{p_row['FGA']:.1f}</div>
-						<div style="color: #9ca3af; font-size: 0.72rem; font-weight: 600;">FGA/G</div>
-					</div>
-				</div>
-			</div>
-			""")
-
-			render_html("""
-			<div style="background-color: #111827; border: 1px solid #1f2937; border-radius: 10px; padding: 12px; margin-bottom: 14px;">
-				<div style="color: #9ca3af; font-size: 0.82rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px;">Perfil de Tir (Radars)</div>
-				<div style="color: #6b7280; font-size: 0.75rem; margin-bottom: 6px;">Volum & Eficiència per zones vs Lliga</div>
-			</div>
-			""")
-
-			fig_v_rad, fig_e_rad = draw_player_radar_charts(p_row, league_avg_dict, league_max_dict)
-			radar_choice = st.radio("Tipus de radar", ["Eficiència (%)", "Volum (FGA)"],
-									horizontal=True, label_visibility="collapsed")
-			st.plotly_chart(fig_e_rad if radar_choice == "Eficiència (%)" else fig_v_rad,
-							use_container_width=True)
-
-			# Scoring by game
-			high_pts = player_logs["PTS"].max() if not player_logs.empty else p_row["PTS"]
-			render_html(f"""
-			<div style="background-color: #111827; border: 1px solid #1f2937; border-radius: 10px; padding: 12px 14px 4px 14px; margin-bottom: 14px;">
-				<div style="display: flex; justify-content: space-between; align-items: center;">
-					<div>
-						<div style="color: #9ca3af; font-size: 0.82rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px;">Scoring by game</div>
-						<div style="color: #6b7280; font-size: 0.75rem;">Season &bull; {len(player_logs)} partits registrats</div>
-					</div>
-					<div style="color: #2dd4bf; font-size: 0.82rem; font-weight: 700;">High {high_pts:.0f} pts</div>
-				</div>
-			</div>
-			""")
-
-			if not player_logs.empty:
-				player_logs["Game_Label"] = [
-					r["Round_Str"] if r.get("Round_Str") else f"P{i + 1}"
-					for i, (_, r) in enumerate(player_logs.iterrows())
-				]
-				fig_sc_trend = px.bar(
-					player_logs, x="Game_Label", y="PTS",
-					hover_data={"Game_Label": True, "Opponent": True, "PTS": True, "TIME": True},
-					color_discrete_sequence=["#2dd4bf"],
-				)
-				fig_sc_trend.update_layout(
-					height=145,
-					margin=dict(l=10, r=10, t=10, b=20),
-					plot_bgcolor="rgba(0,0,0,0)",
-					paper_bgcolor="rgba(0,0,0,0)",
-					xaxis=dict(showgrid=False, title=None, tickfont=dict(size=9, color="#9ca3af")),
-					yaxis=dict(showgrid=True, gridcolor="#1f2937", title=None,
-							   tickfont=dict(size=9, color="#9ca3af")),
-				)
-				st.plotly_chart(fig_sc_trend, use_container_width=True, config={"displayModeBar": False})
-
-			# Box shooting & rates
-			render_html(f"""
-			<div style="background-color: #111827; border: 1px solid #1f2937; border-radius: 10px; padding: 14px; margin-bottom: 24px;">
-				<div style="color: #9ca3af; font-size: 0.82rem; font-weight: 600; text-transform: uppercase; letter-spacing: 0.5px; margin-bottom: 8px;">Box shooting & rates</div>
-				<div style="display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 10px; text-align: center;">
-					<div style="background-color: #1f2937; padding: 8px; border-radius: 6px;">
-						<div style="color: #9ca3af; font-size: 0.7rem; font-weight: 600;">2P%</div>
-						<div style="color: #f9fafb; font-size: 1.15rem; font-weight: 800;">{pct_2p:.1f}%</div>
-						<div style="color: #9ca3af; font-size: 0.65rem;">{tot_2pm}/{tot_2pa}</div>
-					</div>
-					<div style="background-color: #1f2937; padding: 8px; border-radius: 6px;">
-						<div style="color: #9ca3af; font-size: 0.7rem; font-weight: 600;">3P%</div>
-						<div style="color: #f9fafb; font-size: 1.15rem; font-weight: 800;">{pct_3p:.1f}%</div>
-						<div style="color: #9ca3af; font-size: 0.65rem;">{tot_3pm}/{tot_3pa}</div>
-					</div>
-					<div style="background-color: #1f2937; padding: 8px; border-radius: 6px;">
-						<div style="color: #9ca3af; font-size: 0.7rem; font-weight: 600;">FT%</div>
-						<div style="color: #f9fafb; font-size: 1.15rem; font-weight: 800;">{ft_pct_str}</div>
-						<div style="color: #9ca3af; font-size: 0.65rem;">{ft_count_str}</div>
-					</div>
-					<div style="background-color: #1f2937; padding: 8px; border-radius: 6px;">
-						<div style="color: #9ca3af; font-size: 0.7rem; font-weight: 600;">TS%</div>
-						<div style="color: #f9fafb; font-size: 1.15rem; font-weight: 800;">{p_row['TS%']:.1f}%</div>
-					</div>
-					<div style="background-color: #1f2937; padding: 8px; border-radius: 6px;">
-						<div style="color: #9ca3af; font-size: 0.7rem; font-weight: 600;">eFG%</div>
-						<div style="color: #f9fafb; font-size: 1.15rem; font-weight: 800;">{p_row['eFG%']:.1f}%</div>
-					</div>
-					<div style="background-color: #1f2937; padding: 8px; border-radius: 6px;">
-						<div style="color: #9ca3af; font-size: 0.7rem; font-weight: 600;">3PAr</div>
-						<div style="color: #f9fafb; font-size: 1.15rem; font-weight: 800;">{p_3par:.1f}%</div>
-						<div style="color: #9ca3af; font-size: 0.65rem;">Freq Triple</div>
-					</div>
-				</div>
-			</div>
-			""")
-
-		# ========== COLUMNA DRETA ==========
-		with col_right:
-			qual_df = master_players[master_players["GamesPlayed"] >= 3].copy()
-			if len(qual_df) < 5:
-				qual_df = master_players.copy()
-
-			def pct_of(col, val):
-				return get_pctile(qual_df, col, val)
-
-			adv_bars_html = f"""
-			<div style="background-color: #111827; border: 1px solid #1f2937; border-radius: 10px; padding: 16px; margin-bottom: 14px;">
-				<div style="color: #f9fafb; font-size: 1.05rem; font-weight: 700; margin-bottom: 2px;">Advanced scouting profile</div>
-				<div style="color: #6b7280; font-size: 0.75rem; margin-bottom: 10px;">Percentils Copa Catalunya &bull; GP &ge; 3</div>
-
-				<div style='color: #9ca3af; font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; margin-top: 6px; margin-bottom: 6px;'>CREACIÓ & VOLUM DE TIR</div>
-				{render_eybl_bar("Punts / Partit", f"{p_row['PTS']:.1f}", pct_of("PTS", p_row["PTS"]))}
-				{render_eybl_bar("Tirs Intentats (FGA)", f"{p_row['FGA']:.1f}", pct_of("FGA", p_row["FGA"]))}
-				{render_eybl_bar("Ràtio Triples (3PAr)", f"{p_3par:.1f}%", pct_of("3PAr", p_3par))}
-				{render_eybl_bar("Minuts / Partit", f"{p_row['MinPerGame']:.1f}'", pct_of("MinPerGame", p_row["MinPerGame"]))}
-
-				<div style='color: #9ca3af; font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; margin-top: 14px; margin-bottom: 6px;'>EFICIÈNCIA & ENCERT</div>
-				{render_eybl_bar("Tir Efectiu (eFG%)", f"{p_row['eFG%']:.1f}%", pct_of("eFG%", p_row["eFG%"]))}
-				{render_eybl_bar("True Shooting (TS%)", f"{p_row['TS%']:.1f}%", pct_of("TS%", p_row["TS%"]))}
-				{render_eybl_bar("Encert Triple (3P%)", f"{pct_3p:.1f}%", pct_of("3P%", pct_3p))}
-				{render_eybl_bar("Tirs Lliures (FT%)", ft_pct_str, pct_of("FT%", pct_ft))}
-				{render_eybl_bar("Forçar Tirs Lliures (FTR)", f"{p_row['FTR']:.2f}", pct_of("FTR", p_row["FTR"]))}
-
-				<div style='color: #9ca3af; font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; margin-top: 14px; margin-bottom: 6px;'>PUNTS PER TIR (PPS)</div>
-				{render_eybl_bar("PPS Global (Pts/Tir)", f"{pps_global_val:.2f}", pct_of("PPS_Global", pps_global_val))}
-				{render_eybl_bar("PPS Tir de 2 (2P)", f"{pps_2p_val:.2f}", pct_of("PPS_2P", pps_2p_val))}
-				{render_eybl_bar("PPS Tir de 3 (3P)", f"{pps_3p_val:.2f}", pct_of("PPS_3P", pps_3p_val))}
-			</div>
-			"""
-			render_html(adv_bars_html)
-
-			# Shot distribution
-			zones_scout = [
-				("Rim", "Cèrcol (Rim)"),
-				("Paint", "Pintura (Paint)"),
-				("MR", "Mitja Distància (MR)"),
-				("Cor3", "Corner 3"),
-				("ATB3", "Top / Wing 3 (ATB)"),
-			]
-			rows_html = ""
-			for z_id, z_name in zones_scout:
-				z_pct = to_float(p_row.get(f"{z_id} %", 0))
-				z_fga = to_float(p_row.get(f"{z_id} FGA", 0))
-				z_lg_pct = league_avg_dict[f"{z_id}_Pct"]
-				delta = z_pct - z_lg_pct
-				delta_color = "#2dd4bf" if delta >= 0 else "#f87171"
-				delta_sign = "+" if delta > 0 else ""
-				rows_html += f"""
-				<div style="display: flex; justify-content: space-between; align-items: center; font-size: 0.82rem; margin-bottom: 7px;">
-					<div style="width: 140px; color: #e5e7eb;">
-						<div style="font-weight: 600;">{z_name}</div>
-						<div style="font-size: 0.7rem; color: #9ca3af;">{z_fga:.1f} FGA/p</div>
-					</div>
-					<div style="width: 45px; text-align: right; color: #ffffff; font-weight: 700;">{z_pct:.1f}</div>
-					<div style="width: 50px; text-align: right; color: #9ca3af;">{z_lg_pct:.1f}</div>
-					<div style="width: 45px; text-align: right; color: {delta_color}; font-weight: 700;">{delta_sign}{delta:.1f}</div>
-				</div>
-				"""
-
-			render_html(f"""
-			<div style="background-color: #111827; border: 1px solid #1f2937; border-radius: 10px; padding: 14px; margin-bottom: 14px;">
-				<div style="color: #f9fafb; font-size: 0.95rem; font-weight: 700; margin-bottom: 2px;">Shot distribution</div>
-				<div style="color: #9ca3af; font-size: 0.75rem; margin-bottom: 10px;">FG% vs Copa Cat &bull; delta in pp</div>
-				<div style="display: flex; justify-content: space-between; font-size: 0.72rem; color: #9ca3af; font-weight: 700; border-bottom: 1px solid #374151; padding-bottom: 4px; margin-bottom: 8px;">
-					<div style="width: 140px;">Zone / FG</div>
-					<div style="width: 45px; text-align: right;">FG%</div>
-					<div style="width: 50px; text-align: right;">COPA</div>
-					<div style="width: 45px; text-align: right;">Δ pp</div>
-				</div>
-				{rows_html}
-			</div>
-			""")
-
-			# Recent box scores
-			recent_rows_html = ""
-			if not player_logs.empty:
-				recent_5 = player_logs.tail(5).iloc[::-1]
-				for _, r_log in recent_5.iterrows():
-					fgm_tot = int(r_log["2PM"] + r_log["3PM"])
-					fga_tot = int(r_log["2PA"] + r_log["3PA"])
-					r_label = f"[{r_log['Round_Str']}] " if r_log.get("Round_Str") else ""
-					score_info = f" &bull; {r_log['Score_Result']}" if r_log.get("Score_Result") else ""
-					pts_fg_game = r_log["2PM"] * 2.0 + r_log["3PM"] * 3.0
-					pps_game = (pts_fg_game / fga_tot) if fga_tot > 0 else 0.0
-
-					recent_rows_html += f"""
-					<div style="display: flex; justify-content: space-between; align-items: center; border-bottom: 1px solid #1f2937; padding: 7px 0;">
-						<div>
-							<div style="color: #ffffff; font-size: 0.82rem; font-weight: 700;">{r_label}vs {r_log['Opponent']}</div>
-							<div style="color: #9ca3af; font-size: 0.72rem;">{r_log['TIME']}{score_info} &bull; FG: {fgm_tot}/{fga_tot}</div>
-						</div>
-						<div style="text-align: right;">
-							<div style="color: #2dd4bf; font-size: 0.95rem; font-weight: 800;">{r_log['PTS']:.0f} <span style="font-size: 0.75rem; color: #9ca3af;">PTS</span></div>
-							<div style="color: #9ca3af; font-size: 0.72rem;">{pps_game:.2f} PPS</div>
-						</div>
-					</div>
-					"""
-			else:
-				recent_rows_html = "<div style='color: #9ca3af; font-size: 0.8rem;'>Sense registre de partits individuals.</div>"
-
-			render_html(f"""
-			<div style="background-color: #111827; border: 1px solid #1f2937; border-radius: 10px; padding: 14px; margin-bottom: 24px;">
-				<div style="color: #f9fafb; font-size: 0.95rem; font-weight: 700; margin-bottom: 2px;">Recent box scores</div>
-				<div style="color: #9ca3af; font-size: 0.75rem; margin-bottom: 10px;">PTS / PPS / MIN &bull; Últims partits jugats</div>
-				{recent_rows_html}
-			</div>
-			""")
-	with tab_bask_player:
+	
+	with tab_player_card:
+		use_cal_pl = st.session_state.get("global_calibration", False)
 		df_4f_pl = load_all_league_4f_counting_data(BOX_DIR, PBP_DIR, pbp_cache_key) if HAS_BOX else pd.DataFrame()
-		lg_eff_pl, lg_or_pl, _ = compute_league_4f_reference(df_4f_pl)
+		lg_eff_pl, lg_or_pl, _ = compute_league_4f_reference(df_4f_pl, use_cal=use_cal_pl)
+
+		pbp_key_pl = get_dir_cache_key(PBP_DIR) if HAS_PBP_DIR else 0
+		on_court_shares_df = (
+			load_all_players_on_court_4f_shares(PBP_DIR, pbp_key_pl)
+			if HAS_PBP_DIR else pd.DataFrame()
+		)
+
 		render_player_scouting_card(
 			selected_player_card, master_players, player_logs,
-			selected_season, get_team_logo_base64_url, lg_eff_pl, lg_or_pl
+			selected_season, get_team_logo_base64_url, lg_eff_pl, lg_or_pl,
+			on_court_shares_df=on_court_shares_df,
+			use_cal=use_cal_pl,
+			df_4f_league=df_4f_pl,
 		)
   
 	# --- Pestanya 2: rànquings i taula global ---

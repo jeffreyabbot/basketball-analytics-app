@@ -153,6 +153,7 @@ def parse_aggregate(file_path):
     all_players = []
     for sheet_name in xls.sheet_names[2:]:
         df_players = pd.read_excel(xls, sheet_name=sheet_name)
+        df_players.columns = df_players.columns.str.strip()
         # canvi: Estandarditzem el nom de l'equip del nom de la pestanya
         df_players["Team"] = standardize_team_name(sheet_name)
         df_players = df_players.dropna(subset=["JUGADOR"]).copy()
@@ -677,37 +678,65 @@ def get_team_logo_path(team_name, selected_season, raw_dir="data/raw"):
                 return str(f).replace("\\", "/")
 
     return None
+
+def _pick_first_col(df_cols, candidates):
+    """Retorna la primera columna existent d'una llista d'àlies (insensible a majúscules)."""
+    low_map = {str(c).strip().lower(): c for c in df_cols}
+    for cand in candidates:
+        if cand.lower() in low_map:
+            return low_map[cand.lower()]
+    return None
+
+
 def _extract_team_counting_stats(df_p):
-    """Extreu PTS, 2PM/2PA, 3PM/3PA, FTM/FTA, ORB, DRB i TO reals d'un boxscore."""
-    cols = ["PTS", "2PM", "2PA", "3PM", "3PA", "FTM", "FTA", "ORB", "DRB", "TO"]
+    """Extreu PTS, tirs, i tant els comptatges crus (ORB, DRB, TO) com calibrats (*cal)."""
+    base_cols = ["PTS", "2PM", "2PA", "3PM", "3PA", "FTM", "FTA", "ORB", "DRB", "TO"]
+    cal_aliases = {
+        "ORBcal": ["ORBcal", "OREBcal", "ROcal", "ORB_cal"],
+        "DRBcal": ["DRBcal", "DREBcal", "RDcal", "DRB_cal"],
+        "TOcal":  ["TOcal", "TOVcal", "TO_cal"],
+    }
+    all_keys = base_cols + list(cal_aliases.keys())
     if df_p is None or df_p.empty or "JUGADOR" not in df_p.columns:
-        return {c: 0.0 for c in cols}
+        return {c: 0.0 for c in all_keys}
 
-    j_upper = df_p["JUGADOR"].astype(str).str.upper().str.strip()
+    df = df_p.copy()
+    df.columns = df.columns.astype(str).str.strip()
+    j_upper = df["JUGADOR"].astype(str).str.upper().str.strip()
     tot_mask = j_upper.isin(["TOTAL", "TOTALS", "TOTAL EQUIP"])
+
+    def _read_val(col_name, use_row=None):
+        if col_name is None or col_name not in df.columns:
+            return None
+        if use_row is not None:
+            v = pd.to_numeric(str(use_row.get(col_name, 0)).replace(",", "."), errors="coerce")
+            return float(v) if pd.notna(v) else 0.0
+        clean = df[~j_upper.str.contains("TOTAL|FALTE", na=False)]
+        return float(
+            pd.to_numeric(clean[col_name].astype(str).str.replace(",", "."), errors="coerce")
+            .fillna(0.0).sum()
+        )
+
+    use_row = None
     if tot_mask.any():
-        row = df_p.loc[tot_mask].iloc[0]
-        pts_tot = pd.to_numeric(str(row.get("PTS", 0)).replace(",", "."), errors="coerce")
+        cand_row = df.loc[tot_mask].iloc[0]
+        pts_tot = pd.to_numeric(str(cand_row.get("PTS", 0)).replace(",", "."), errors="coerce")
         if pd.notna(pts_tot) and pts_tot > 0:
-            return {
-                c: float(pd.to_numeric(str(row.get(c, 0)).replace(",", "."), errors="coerce") or 0.0)
-                for c in cols
-            }
+            use_row = cand_row
 
-    # Si no hi ha fila TOTAL, sumem jugadors (i possibles rebots/pèrdues d'EQUIP, excloent FALTES)
-    clean = df_p[~j_upper.str.contains("TOTAL|FALTE", na=False)]
     res = {}
-    for c in cols:
-        if c in clean.columns:
-            res[c] = float(
-                pd.to_numeric(clean[c].astype(str).str.replace(",", "."), errors="coerce")
-                .fillna(0.0)
-                .sum()
-            )
-        else:
-            res[c] = 0.0
-    return res
+    for c in base_cols:
+        v = _read_val(c, use_row)
+        res[c] = v if v is not None else 0.0
 
+    # Si existeix columna calibrada (*cal) l'agafem; sinó fallback al valor cru
+    for target, aliases in cal_aliases.items():
+        found = _pick_first_col(df.columns, aliases)
+        raw_fallback_key = target.replace("cal", "")
+        v = _read_val(found, use_row)
+        res[target] = v if v is not None else res[raw_fallback_key]
+
+    return res
 
 @st.cache_data(show_spinner=False)
 def load_all_league_4f_counting_data(boxscore_dir, pbp_dir, cache_key):
@@ -757,6 +786,7 @@ def load_all_league_4f_counting_data(boxscore_dir, pbp_dir, cache_key):
                 "Round_Str": round_str,
                 "Opp_PTS": opp_s["PTS"],
                 "Opp_DRB": opp_s["DRB"],
+                "Opp_DRBcal": opp_s["DRBcal"],   # <- NOVA LÍNIA
                 **me_s,
             })
 
@@ -943,3 +973,126 @@ def load_all_league_players_on_off(pbp_dir, teams_list, cache_key):
             })
             
     return pd.DataFrame(all_players_list)
+def _clean_player_key(name):
+    """Normalitza nom de jugador (sense dorsal ni accents) per creuar PBP i aggregate."""
+    s = str(name).strip()
+    s = re.sub(r"^#\d+\s*", "", s)
+    s = unicodedata.normalize("NFKD", s).encode("ASCII", "ignore").decode("utf-8")
+    return re.sub(r"\s+", " ", s).strip().lower()
+
+
+@st.cache_data(show_spinner=False)
+def load_all_players_on_court_4f_shares(pbp_dir, cache_key):
+    """
+    Llegeix sheet_name=2 (lineups) de tots els PBP i reparteix el 20% de RO_For, RD_For,
+    RO_Agn, RD_Agn i TOV_For a cada jugador present a P1..P5.
+    """
+    if not pbp_dir or not os.path.exists(pbp_dir):
+        return pd.DataFrame()
+
+    pbp_files = sorted(glob.glob(os.path.join(pbp_dir, "*.xlsx")))
+    if not pbp_files:
+        return pd.DataFrame()
+
+    player_acc = {}
+
+    def _find_col(cols, patterns):
+        for c in cols:
+            cl = str(c).strip().lower()
+            if any(p in cl for p in patterns):
+                return c
+        return None
+
+    for pf in pbp_files:
+        try:
+            xls = pd.ExcelFile(pf)
+            if len(xls.sheet_names) < 3:
+                continue
+            df = pd.read_excel(xls, sheet_name=2)
+        except Exception:
+            continue
+
+        df.columns = df.columns.astype(str).str.strip()
+        p_cols = [c for c in ["P1", "P2", "P3", "P4", "P5"] if c in df.columns]
+        if len(p_cols) < 5:
+            continue
+
+        t_col = _find_col(df.columns, ["team", "equip"])
+        c_ro_for = _find_col(df.columns, ["oreb_for", "orb_for", "ro_for"])
+        c_rd_for = _find_col(df.columns, ["dreb_for", "drb_for", "rd_for"])
+        c_ro_agn = _find_col(df.columns, ["oreb_agn", "orb_agn", "ro_agn", "ro_ag"])
+        c_rd_agn = _find_col(df.columns, ["dreb_agn", "drb_agn", "rd_agn", "rd_ag"])
+        c_tov_for = _find_col(df.columns, ["tov_for", "to_for"])
+        c_tov_cal_for = _find_col(df.columns, ["tovcal_for", "tocal_for", "tov_cal_for"])
+        c_tov_agn = _find_col(df.columns, ["tov_agn", "tov_ag", "to_agn", "to_ag"])
+        c_tov_cal_agn = _find_col(df.columns, ["tovcal_agn", "tocal_agn", "tov_cal_agn", "tovcal_ag"])
+
+        if not any([c_ro_for, c_rd_for, c_tov_for]):
+            continue
+
+        ro_f = pd.to_numeric(df[c_ro_for], errors="coerce").fillna(0.0) if c_ro_for else None
+        rd_f = pd.to_numeric(df[c_rd_for], errors="coerce").fillna(0.0) if c_rd_for else None
+        ro_a = pd.to_numeric(df[c_ro_agn], errors="coerce").fillna(0.0) if c_ro_agn else None
+        rd_a = pd.to_numeric(df[c_rd_agn], errors="coerce").fillna(0.0) if c_rd_agn else None
+        tv_f = pd.to_numeric(df[c_tov_for], errors="coerce").fillna(0.0) if c_tov_for else None
+        tvc_f = pd.to_numeric(df[c_tov_cal_for], errors="coerce").fillna(0.0) if c_tov_cal_for else tv_f
+        tv_a = pd.to_numeric(df[c_tov_agn], errors="coerce").fillna(0.0) if c_tov_agn else None
+        tvc_a = pd.to_numeric(df[c_tov_cal_agn], errors="coerce").fillna(0.0) if c_tov_cal_agn else tv_a
+
+        game_seen = set()
+        for idx in df.index:
+            team_raw = str(df.at[idx, t_col]).strip() if t_col else ""
+            team_std = standardize_team_name(team_raw) if team_raw else ""
+
+            v_ro_f = float(ro_f.at[idx]) * 0.20 if ro_f is not None else 0.0
+            v_rd_f = float(rd_f.at[idx]) * 0.20 if rd_f is not None else 0.0
+            v_ro_a = float(ro_a.at[idx]) * 0.20 if ro_a is not None else 0.0
+            v_rd_a = float(rd_a.at[idx]) * 0.20 if rd_a is not None else 0.0
+            v_tv_f = float(tv_f.at[idx]) * 0.20 if tv_f is not None else 0.0
+            v_tvc_f = float(tvc_f.at[idx]) * 0.20 if tvc_f is not None else 0.0
+            v_tv_a = float(tv_a.at[idx]) * 0.20 if tv_a is not None else 0.0
+            v_tvc_a = float(tvc_a.at[idx]) * 0.20 if tvc_a is not None else 0.0
+
+            for pc in p_cols:
+                raw_p = df.at[idx, pc]
+                if pd.isna(raw_p) or not str(raw_p).strip():
+                    continue
+                p_key = _clean_player_key(raw_p)
+                if not p_key or "team" in p_key or "999" in p_key:
+                    continue
+                acc_key = (team_std, p_key)
+                if acc_key not in player_acc:
+                    player_acc[acc_key] = {
+                        "Team": team_std,
+                        "Clean_Name": p_key,
+                        "PJ_PBP": 0,
+                        "ORB_20": 0.0,
+                        "DRB_20": 0.0,
+                        "Opp_ORB_20": 0.0,
+                        "Opp_DRB_20": 0.0,
+                        "TO_20": 0.0,
+                        "TOcal_20": 0.0,
+                        "Opp_TO_20": 0.0,
+                        "Opp_TOcal_20": 0.0,
+                    }
+                rec = player_acc[acc_key]
+                rec["ORB_20"] += v_ro_f
+                rec["DRB_20"] += v_rd_f
+                rec["Opp_ORB_20"] += v_ro_a
+                rec["Opp_DRB_20"] += v_rd_a
+                rec["TO_20"] += v_tv_f
+                rec["TOcal_20"] += v_tvc_f
+                rec["Opp_TO_20"] += v_tv_a
+                rec["Opp_TOcal_20"] += v_tvc_a
+                if acc_key not in game_seen:
+                    rec["PJ_PBP"] += 1
+                    game_seen.add(acc_key)
+
+    if not player_acc:
+        return pd.DataFrame()
+
+    out = pd.DataFrame(player_acc.values())
+    pj = out["PJ_PBP"].replace(0, np.nan)
+    for col in ["ORB_20", "DRB_20", "Opp_ORB_20", "Opp_DRB_20", "TO_20", "TOcal_20", "Opp_TO_20", "Opp_TOcal_20"]:
+        out[f"{col}_pg"] = (out[col] / pj).fillna(0.0)
+    return out
