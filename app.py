@@ -62,9 +62,9 @@ STYLE_BAD = "background-color: rgba(31, 119, 180, 0.18); color: #1f77b4; font-we
 # =====================================================================
 # CALIBRACIÓ EMPÍRICA GLOBAL
 # =====================================================================
-CALIB_POSS_FACTOR = 0.94   # Reducció del 6% de possessions (x0.94)
-CALIB_TOV_DIFF = 7.1       # Correcció biaix TOV% (-7.1%)
-CALIB_ORB_DIFF = 3.5       # Correcció biaix RO% (-3.5%)
+CALIB_POSS_FACTOR = 1.02   # Ara POSScal es queda ~2.1% curt per l'excés d'ORBcal (o 1.00 si ho vols deixar tal qual)
+CALIB_TOV_DIFF = 0.0       # TOcal ja encerta (~18.2 vs 18.1 reals/partit)
+CALIB_ORB_DIFF = 4.1       # ORB%cal sobreestima ~+4.1 pp (o 2.0 si treus +1/-1 de l'Excel)
 
 def apply_global_calibration(df):
 	"""Aplica la calibració empírica a qualsevol DataFrame de l'aplicació."""
